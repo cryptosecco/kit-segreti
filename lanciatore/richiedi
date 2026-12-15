@@ -1,0 +1,117 @@
+#!/bin/bash
+# richiedi <progetto> <id del comando> [--chi NOME] [--aspetta [SECONDI]]
+#     chiede al lanciatore di avviare un comando dell'elenco. Il proprietario vede un avviso con
+#     comando, cartella e voci di 1Password, e conferma con un clic e Touch ID.
+# richiedi --elenco [progetto]   i progetti e i comandi che si possono chiedere
+# richiedi --stato <richiesta>   a che punto è una richiesta
+#
+# Lo usa l'agente. Non chiama op, non legge e non stampa valori: lascia nella coda un file
+# con due nomi (progetto e id del comando). Un comando che non è nell'elenco non si può
+# chiedere: l'elenco lo cambia solo il proprietario, con sudo.
+# Uscita: 0 fatto (con --aspetta: il comando è finito con 0), 2 uso sbagliato, 10 rifiutata,
+# 11 errore nell'avvio, 12 tempo scaduto mentre si aspetta, altrimenti il codice del comando.
+set -u
+
+ELENCO=${KIT_LANCIATORE_ELENCO:-/usr/local/etc/kit-segreti/comandi.json}
+STATO=${KIT_LANCIATORE_STATO:-$HOME/.config/kit-segreti/lanciatore}
+JQ=/usr/bin/jq
+[ -x "$JQ" ] || JQ=jq
+errore() { echo "richiedi: $*" >&2; }
+USO="Uso: richiedi <progetto> <id del comando> [--chi NOME] [--aspetta [SECONDI]]
+     richiedi --elenco [progetto]
+     richiedi --stato <richiesta>"
+
+elenco_mostra() {
+  [ -r "$ELENCO" ] || { errore "non trovo l'elenco dei comandi ($ELENCO): il lanciatore non è installato."; return 2; }
+  "$JQ" -r --arg p "${1:-}" '
+    .progetti | to_entries[] | select($p == "" or .key == $p)
+    | "\(.key)   (\(.value.cartella))",
+      (.value.comandi | to_entries[] | "    \(.key):  \(.value.argv | join(" "))\(if .value.descrizione then "   # " + .value.descrizione else "" end)")' "$ELENCO"
+}
+stato_leggi() {       # <richiesta>: mette lo stato in STATO_ORA, l'uscita in USCITA_ORA, una riga in RIGA_ORA
+  local f="$STATO/esiti/$1.json"
+  STATO_ORA=""; USCITA_ORA=""; RIGA_ORA=""
+  if [ ! -f "$f" ]; then
+    if [ -f "$STATO/coda/$1.json" ]; then STATO_ORA="in-coda"; RIGA_ORA="$1: in coda, il lanciatore non l'ha ancora letta"
+    else STATO_ORA="sconosciuta"; RIGA_ORA="$1: richiesta sconosciuta"; fi
+    return 0
+  fi
+  STATO_ORA=$("$JQ" -r '.stato // ""' "$f" 2>/dev/null)
+  USCITA_ORA=$("$JQ" -r '.uscita // ""' "$f" 2>/dev/null)
+  RIGA_ORA=$("$JQ" -r '"\(.id): \(.stato) (\(.motivo))\(if .pid then "  pid \(.pid)" else "" end)\n  log: \(.log)"' "$f" 2>/dev/null)
+}
+
+case "${1:-}" in
+  ""|-h|--help) echo "$USO"; [ $# -gt 0 ] && exit 0; exit 2 ;;
+  --elenco) elenco_mostra "${2:-}"; exit $? ;;
+  --stato)
+    [ $# -eq 2 ] || { echo "$USO" >&2; exit 2; }
+    case "$2" in ""|*[!0-9-]*) errore "nome di richiesta non valido"; exit 2 ;; esac
+    stato_leggi "$2"; echo "$RIGA_ORA"; exit 0 ;;
+esac
+
+PROGETTO=""; COMANDO=""; CHI=""; ASPETTA=0; TEMPO=300
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --chi) [ $# -ge 2 ] || { errore "--chi vuole un nome"; exit 2; }; CHI=$2; shift 2 ;;
+    --aspetta)
+      ASPETTA=1; shift
+      case "${1:-}" in ""|*[!0-9]*) ;; *) TEMPO=$1; shift ;; esac ;;
+    -*) errore "opzione non prevista: $1"; echo "$USO" >&2; exit 2 ;;
+    *)
+      if [ -z "$PROGETTO" ]; then PROGETTO=$1
+      elif [ -z "$COMANDO" ]; then COMANDO=$1
+      else errore "troppi argomenti: il comando si sceglie per id, non si scrive"; echo "$USO" >&2; exit 2; fi
+      shift ;;
+  esac
+done
+if [ -z "$PROGETTO" ] || [ -z "$COMANDO" ]; then echo "$USO" >&2; exit 2; fi
+case "$PROGETTO" in *[!a-z0-9._-]*) errore "nome di progetto non valido (minuscole, cifre, . _ -)"; exit 2 ;; esac
+case "$COMANDO" in *[!A-Za-z0-9._-]*) errore "id del comando non valido (lettere, cifre, . _ -)"; exit 2 ;; esac
+CHI=$(printf '%s' "$CHI" | LC_ALL=C tr -cd 'A-Za-z0-9 ._@-' | cut -c1-60)
+
+# Controllo di cortesia: quello vero lo rifà il lanciatore.
+if [ -r "$ELENCO" ]; then
+  if ! "$JQ" -e --arg p "$PROGETTO" --arg c "$COMANDO" '.progetti[$p].comandi[$c] | type == "object"' "$ELENCO" >/dev/null 2>&1; then
+    errore "«${PROGETTO}» / «${COMANDO}» non è nell'elenco. Si possono chiedere:"
+    elenco_mostra "" >&2
+    echo "  Per aggiungere un comando serve il proprietario (elenco di root: $ELENCO)." >&2
+    exit 2
+  fi
+else
+  errore "non trovo l'elenco dei comandi ($ELENCO): il lanciatore non è installato."; exit 2
+fi
+if [ ! -d "$STATO/coda" ]; then
+  errore "manca la coda ($STATO/coda): il lanciatore non è mai partito. Lo installa il proprietario con installa-lanciatore.sh."; exit 11
+fi
+if [ -f "$STATO/non-parte" ]; then
+  errore "il lanciatore si è fermato: $(head -n 1 "$STATO/non-parte" | cut -c1-200). Lo sistema il proprietario."; exit 11
+fi
+if [ -z "$(find "$STATO/vivo" -mtime -1m 2>/dev/null)" ]; then
+  echo "richiedi: attenzione, il lanciatore non dà segni da più di un minuto: la richiesta resta in coda." >&2
+fi
+
+ID="$(date +%Y%m%d-%H%M%S)-$$-$RANDOM"
+umask 077
+"$JQ" -n --arg p "$PROGETTO" --arg c "$COMANDO" --arg chi "$CHI" --arg q "$(date '+%Y-%m-%d %H:%M:%S')" \
+    '{progetto: $p, comando: $c, chi: $chi, quando: $q}' > "$STATO/coda/.$ID.tmp" \
+  && mv "$STATO/coda/.$ID.tmp" "$STATO/coda/$ID.json" \
+  || { errore "non riesco a scrivere nella coda ($STATO/coda). Con la sandbox accesa la cartella va tra quelle scrivibili."; exit 11; }
+echo "Richiesta $ID: $PROGETTO / $COMANDO. Il proprietario deve confermare l'avviso e dare Touch ID."
+echo "  stato: $0 --stato $ID"
+echo "  log:   $STATO/log/$ID.log"
+[ "$ASPETTA" -eq 1 ] || exit 0
+
+PASSATI=0
+while [ "$PASSATI" -lt "$TEMPO" ]; do
+  sleep 2; PASSATI=$((PASSATI + 2))
+  stato_leggi "$ID"
+  case "$STATO_ORA" in
+    finito) echo "$RIGA_ORA"; exit "${USCITA_ORA:-0}" ;;
+    rifiutata) echo "$RIGA_ORA"; exit 10 ;;
+    errore) echo "$RIGA_ORA"; exit 11 ;;
+  esac
+done
+echo "$RIGA_ORA"
+echo "richiedi: dopo $TEMPO secondi la richiesta non è finita (un comando che resta acceso è normale: guarda il log)." >&2
+exit 12

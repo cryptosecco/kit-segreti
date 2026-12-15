@@ -1,0 +1,152 @@
+#!/bin/bash
+# op-auto --env-file <file .env.op> -- <comando> [argomenti...]
+# op-auto --stato      dice se il token c'è e quando scade (non chiama op)
+# op-auto --limiti     mostra le letture usate e rimaste (op service-account ratelimit)
+#
+# Per i lavori che partono da soli (launchd, cron), dove nessuno può dare Touch ID.
+# Legge dal Portachiavi il token dell'account di servizio (sola lettura sul vault
+# agenti-auto), lo dà in OP_SERVICE_ACCOUNT_TOKEN al solo processo «op run» e lancia il
+# comando. Il token non viene stampato e viene tolto dall'ambiente del comando: il
+# comando riceve le variabili del file .env.op, non il token.
+# Ogni lancio consuma letture: il piano personale ne ha 1.000 al giorno in tutto. Non
+# chiamarlo in un ciclo: un lancio per lavoro, e il lavoro tiene i valori in memoria.
+# Uscita: 2 uso sbagliato, 3 token mancante, 4 token scaduto, altrimenti quella di op run
+# (che è quella del comando, se il comando è partito).
+set -u
+
+SCRIPT=$0
+while [ -L "$SCRIPT" ]; do
+  L=$(readlink "$SCRIPT")
+  case "$L" in /*) SCRIPT=$L ;; *) SCRIPT="$(dirname "$SCRIPT")/$L" ;; esac
+done
+KIT=$(cd "$(dirname "$SCRIPT")" && pwd)
+errore() { echo "op-auto: $*" >&2; }
+. "$KIT/lib/auto-comune.sh"
+REGISTRO=${KIT_SEGRETI_REGISTRO:-$HOME/.config/kit-segreti/registro.json}
+
+USO="Uso: $0 --env-file <file .env.op> -- <comando> [argomenti...]
+     $0 --stato | --limiti"
+FILE=""
+MODO="lancia"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --env-file)
+      [ $# -ge 2 ] || { errore "--env-file vuole un file"; exit 2; }
+      FILE=$2; shift 2 ;;
+    --env-file=*) FILE=${1#--env-file=}; shift ;;
+    --stato) MODO="stato"; shift ;;
+    --limiti) MODO="limiti"; shift ;;
+    -h|--help) echo "$USO"; exit 0 ;;
+    --) shift; break ;;
+    *) errore "argomento non previsto prima di «--»: $1"; echo "$USO" >&2; exit 2 ;;
+  esac
+done
+
+# launchd dà un PATH corto: op di Homebrew di solito non c'è dentro.
+if ! command -v op >/dev/null 2>&1; then
+  for d in /opt/homebrew/bin /usr/local/bin; do
+    [ -x "$d/op" ] && PATH="$PATH:$d" && break
+  done
+fi
+
+come_rinnovare() {
+  {
+    echo "  Rinnovo (lo fa il proprietario): $KIT/crea-auto.sh --rinnova"
+    echo "  poi cancella l'account di servizio vecchio da $LINK_RINNOVO"
+  } >&2
+}
+
+# Scadenza dal registro: un controllo locale, che non consuma letture.
+SCADENZA=""
+MANCANO=""
+if command -v jq >/dev/null 2>&1; then
+  SCADENZA=$(scadenza_auto "$REGISTRO")
+  case "$SCADENZA" in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) MANCANO=$(giorni_alla "$SCADENZA") ;;
+    *) SCADENZA="" ;;
+  esac
+fi
+case "$MANCANO" in ""|-|*[!0-9-]*) MANCANO="" ;; esac
+
+if [ "$MODO" = "stato" ]; then
+  esito=0
+  if portachiavi_ha "$SERVIZIO_AUTO"; then echo "Portachiavi: la voce $SERVIZIO_AUTO c'è"
+  else echo "Portachiavi: la voce $SERVIZIO_AUTO manca (lancia crea-auto.sh)"; esito=3; fi
+  if [ -z "$SCADENZA" ]; then echo "Registro:    nessuna scadenza per $NOME_AUTO in $REGISTRO"
+  elif [ -z "$MANCANO" ]; then echo "Registro:    scadenza $SCADENZA"
+  elif [ "$MANCANO" -lt 0 ]; then echo "Registro:    scaduto il $SCADENZA"; [ "$esito" -ne 0 ] || esito=4
+  else echo "Registro:    scade il $SCADENZA (tra $MANCANO giorni)"; fi
+  echo "Vault:       $VAULT_AUTO"
+  exit "$esito"
+fi
+
+if [ "$MODO" = "lancia" ]; then
+  if [ -z "$FILE" ] || [ $# -eq 0 ]; then echo "$USO" >&2; exit 2; fi
+  [ -f "$FILE" ] || { errore "file non trovato: $FILE"; exit 2; }
+fi
+command -v op >/dev/null 2>&1 || { errore "non trovo op (1Password CLI 2.18 o più recente) nel PATH."; exit 2; }
+command -v security >/dev/null 2>&1 || { errore "non trovo security (è di macOS)."; exit 2; }
+
+if [ -n "$MANCANO" ] && [ "$MANCANO" -lt 0 ]; then
+  errore "il token dell'account di servizio è scaduto il $SCADENZA (dal registro). Non lancio niente."
+  come_rinnovare
+  exit 4
+fi
+if [ -n "$MANCANO" ] && [ "$MANCANO" -le 7 ]; then
+  errore "attenzione: il token scade il $SCADENZA (tra $MANCANO giorni)."
+fi
+
+# Il token: dal Portachiavi a una variabile non esportata. Mai a schermo.
+unset OP_SERVICE_ACCOUNT_TOKEN OP_CONNECT_HOST OP_CONNECT_TOKEN      # le OP_CONNECT_* vincerebbero sul token
+if ! GETTONE=$(security find-generic-password -s "$SERVIZIO_AUTO" -a "$ACCOUNT_AUTO" -w 2>/dev/null) || [ -z "$GETTONE" ]; then
+  GETTONE=""
+  errore "nel Portachiavi manca il token (servizio $SERVIZIO_AUTO), o il Portachiavi è bloccato."
+  echo "  Lo crea il proprietario con: $KIT/crea-auto.sh" >&2
+  exit 3
+fi
+if ! token_valido "$GETTONE"; then
+  GETTONE=""
+  errore "la voce $SERVIZIO_AUTO del Portachiavi non contiene un token di account di servizio (ops_...)."
+  echo "  Rifalla con: $KIT/crea-auto.sh --rinnova" >&2
+  exit 3
+fi
+
+if [ "$MODO" = "limiti" ]; then
+  OP_SERVICE_ACCOUNT_TOKEN="$GETTONE" op service-account ratelimit
+  esito=$?
+  GETTONE=""
+  exit "$esito"
+fi
+
+# Il segno dice se op è arrivato a lanciare il comando: se resta vuoto, a fallire è stato op.
+SEGNO=$(mktemp "${TMPDIR:-/tmp}/op-auto.XXXXXX") || { GETTONE=""; errore "mktemp fallito"; exit 1; }
+trap 'rm -f "$SEGNO"' EXIT
+# Dentro op run: toglie il token dall'ambiente, lascia il segno e passa al comando vero.
+PASSAGGIO='unset OP_SERVICE_ACCOUNT_TOKEN; echo avviato > "$0" || exit 126; exec "$@"'
+
+exec 3<&0
+OP_SERVICE_ACCOUNT_TOKEN="$GETTONE" op run --env-file="$FILE" -- /bin/bash -c "$PASSAGGIO" "$SEGNO" "$@" <&3 3<&- &
+FIGLIO=$!
+exec 3<&-
+GETTONE=""
+trap 'kill -TERM "$FIGLIO" 2>/dev/null' TERM INT HUP
+wait "$FIGLIO"
+ESITO=$?
+while kill -0 "$FIGLIO" 2>/dev/null; do
+  wait "$FIGLIO"
+  ESITO=$?
+done
+trap - TERM INT HUP
+
+if [ "$ESITO" -ne 0 ] && [ ! -s "$SEGNO" ]; then
+  errore "op run è fallito prima di lanciare il comando (codice $ESITO). Il messaggio di op è qui sopra."
+  {
+    echo "  Cause solite:"
+    echo "  - token scaduto o revocato${SCADENZA:+ (scadenza a registro: $SCADENZA)}"
+    echo "  - un riferimento di $FILE punta a una voce che non è nel vault $VAULT_AUTO"
+    echo "    (l'account di servizio vede solo quello: sposta la voce con sposta-in-auto.sh)"
+    echo "  - limite di letture raggiunto (errore 429: 1.000 al giorno sul piano personale)"
+  } >&2
+  come_rinnovare
+fi
+exit "$ESITO"

@@ -1,0 +1,21 @@
+# >>> kit-segreti (blocco aggiunto da applica.sh: non toglierlo)
+# File con variabili d'ambiente: ignorati tutti, tranne quelli senza valori.
+.env*
+!.env.example
+!.env.op
+!.env.op.example
+# Chiavi e certificati
+*.pem
+*.p12
+*.pfx
+*.p8
+*.jks
+*.keystore
+# Attenzione: *.key prende anche i file di Keynote. Per tenerne uno: !nome.key
+*.key
+id_rsa*
+id_ed25519*
+.netrc
+credentials.json
+service-account*.json
+# <<< kit-segreti

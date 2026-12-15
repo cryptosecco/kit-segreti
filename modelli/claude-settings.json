@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Read(//**/.env)",
+      "Read(//**/.env.local)",
+      "Read(//**/.env.*.local)",
+      "Read(.env.*)",
+      "Read(!.env.example)",
+      "Read(!.env.op)",
+      "Read(!.env.op.example)",
+      "Read(*.pem)",
+      "Read(*.p12)",
+      "Read(*.pfx)",
+      "Read(*.p8)",
+      "Read(~/.ssh/**)",
+      "Read(~/.aws/**)",
+      "Read(~/.config/op/**)",
+      "Edit(//**/.env)",
+      "Edit(//**/.env.local)",
+      "Edit(//**/.env.*.local)",
+      "Edit(.env.*)",
+      "Edit(!.env.example)",
+      "Edit(!.env.op)",
+      "Edit(!.env.op.example)",
+      "Bash(*.env)",
+      "Bash(*.env *)",
+      "Bash(*.env.local*)",
+      "Bash(op *)",
+      "Bash(*op-auto*)",
+      "Bash(security find-generic-password *)",
+      "Bash(security find-internet-password *)",
+      "Bash(security dump-keychain *)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "autoAllowBashIfSandboxed": false,
+    "filesystem": {
+      "denyRead": ["~/.ssh", "~/.aws", "~/.config/op", "**/.env", "**/.env.*"],
+      "allowRead": ["**/.env.example", "**/.env.op", "**/.env.op.example"]
+    }
+  }
+}

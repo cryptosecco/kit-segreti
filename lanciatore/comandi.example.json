@@ -1,0 +1,22 @@
+{
+  "versione": 1,
+  "cassaforte": "agenti",
+  "controllo_voci": true,
+  "progetti": {
+    "progetto-demo": {
+      "cartella": "/Users/NOME/Code/progetto-demo",
+      "env_op": ".env.op",
+      "voci": ["progetto-demo-CHIAVE_DI_PROVA"],
+      "comandi": {
+        "prova": {
+          "argv": ["/bin/sh", "-c", "echo \"la variabile arriva: ${CHIAVE_DI_PROVA:+si}\"; echo \"valore (deve uscire coperto): $CHIAVE_DI_PROVA\""],
+          "descrizione": "Prova dal vivo: dice se la chiave arriva e mostra la copertura di op run"
+        },
+        "dev": {
+          "argv": ["npm", "run", "dev"],
+          "descrizione": "Server di sviluppo"
+        }
+      }
+    }
+  }
+}

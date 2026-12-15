@@ -1,0 +1,20 @@
+#!/bin/bash -p
+# lanciatore: avvia, dopo un clic del proprietario e Touch ID, i comandi che gli agenti chiedono
+# con «richiedi». Lo avvia launchd all'accesso (/Library/LaunchAgents), mai un agente.
+#
+# Questo file contiene solo i percorsi fissi: il lavoro è in lanciatore-corpo.sh.
+# I percorsi NON si leggono dall'ambiente: un agente può cambiarlo con «launchctl setenv».
+# Le prove usano un loro file d'ingresso, con percorsi finti e lo stesso corpo.
+CODICE=/usr/local/lib/kit-segreti
+ELENCO=/usr/local/etc/kit-segreti/comandi.json
+IO="$CODICE/lanciatore"
+OP_BIN="$CODICE/op"                 # copia di op, di root: la mette installa-lanciatore.sh
+JQ=/usr/bin/jq
+OSASCRIPT=/usr/bin/osascript
+PTY=/usr/bin/script
+UID_ATTESO=0                        # codice ed elenco devono essere di root
+STATO=""                            # vuoto: ~/.config/kit-segreti/lanciatore
+TMP_LAVORO=""                       # vuoto: la cartella temporanea dell'utente (getconf DARWIN_USER_TEMP_DIR)
+
+. "$CODICE/lanciatore-corpo.sh" || exit 78
+principale "$@"

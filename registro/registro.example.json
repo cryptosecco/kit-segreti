@@ -1,0 +1,26 @@
+{
+  "versione": 1,
+  "voci": [
+    {
+      "nome": "esempio-agente-dev",
+      "progetto": "mio-progetto",
+      "vault": "agenti",
+      "voce": "esempio",
+      "campi": ["key-id", "key-secret"],
+      "scadenza": "2027-03-01",
+      "link_rotazione": "https://example.com/console/api-keys",
+      "tetto_spesa": "20 USD al mese",
+      "note": "Esempio. Qui non va MAI un valore: solo dove sta la chiave e quando scade."
+    },
+    {
+      "nome": "openai-agente-dev",
+      "progetto": "altro-progetto",
+      "vault": "agenti",
+      "voce": "openai",
+      "campi": ["api-key"],
+      "scadenza": "2027-01-15",
+      "link_rotazione": "https://platform.openai.com/api-keys",
+      "tetto_spesa": "10 USD al mese"
+    }
+  ]
+}

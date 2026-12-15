@@ -1,0 +1,48 @@
+#!/bin/bash
+# kit-segreti: hook pre-commit.
+# 1. Ferma il commit se in staging c'è un file che di solito contiene segreti.
+# 2. Lancia gitleaks sulle modifiche in staging. Se gitleaks non c'è, si ferma.
+# Non stampa mai un valore: gitleaks gira con --redact.
+set -u
+
+fermati=0
+elenco=$(git diff --cached --name-only --diff-filter=ACMR)
+if [ -n "$elenco" ]; then
+  while IFS= read -r percorso; do
+    nome=${percorso##*/}
+    case "$nome" in
+      .env.example|.env.op|.env.op.example) ;;
+      .env|.env.*|.envrc|*.pem|*.p12|*.pfx|*.p8|*.jks|*.keystore|id_rsa|id_ed25519|.netrc)
+        echo "kit-segreti: file vietato in staging: $percorso" >&2
+        fermati=1
+        ;;
+    esac
+  done <<ELENCO
+$elenco
+ELENCO
+fi
+if [ "$fermati" -ne 0 ]; then
+  echo "kit-segreti: commit fermato. Togli il file con: git restore --staged <file>" >&2
+  echo "kit-segreti: se una chiave è già finita in un commit, va revocata e rifatta." >&2
+  exit 1
+fi
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "kit-segreti: gitleaks non è installato, commit fermato." >&2
+  echo "kit-segreti: è codice di terzi: controlla che cosa installi, poi: brew install gitleaks" >&2
+  echo "kit-segreti: vedi la sezione «gitleaks» nel LEGGIMI.md del kit." >&2
+  exit 1
+fi
+
+# Le versioni recenti usano «gitleaks git --pre-commit», le vecchie «gitleaks protect».
+if gitleaks git --help >/dev/null 2>&1; then
+  gitleaks git --pre-commit --staged --redact --verbose --no-banner
+else
+  gitleaks protect --staged --redact --verbose --no-banner
+fi
+esito=$?
+if [ "$esito" -ne 0 ]; then
+  echo "kit-segreti: gitleaks ha trovato qualcosa (o non è riuscito a girare): commit fermato." >&2
+  exit 1
+fi
+exit 0
